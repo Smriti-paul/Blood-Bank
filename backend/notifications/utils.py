@@ -35,6 +35,7 @@ def notify_blood_request_opened(blood_request) -> None:
     # Find all donors with matching blood group
     matching_donors = UserProfile.objects.filter(
         role="donor",
+        blood_group=blood_request.blood_group,
     ).select_related("user")
 
     for donor_profile in matching_donors:
@@ -70,6 +71,7 @@ def notify_urgent_request(blood_request) -> None:
 
     active_donors = UserProfile.objects.filter(
         role="donor",
+        blood_group=blood_request.blood_group,
     ).select_related("user")
 
     for donor_profile in active_donors:

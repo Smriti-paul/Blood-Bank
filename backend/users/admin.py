@@ -29,6 +29,11 @@ class CustomUserAdmin(UserAdmin):
 
 @admin.register(UserProfile)
 class UserProfileAdmin(admin.ModelAdmin):
-    list_display = ("user", "phone_number", "role", "profile_photo", "id_document", "created_at")
+    list_display = ("user", "phone_number", "blood_group", "role", "profile_photo", "id_document", "created_at")
     list_filter = ("role",)
-    search_fields = ("user__email", "phone_number")
+    search_fields = ("user__email", "phone_number", "blood_group")
+    fieldsets = (
+        ("User", {"fields": ("user", "phone_number", "blood_group", "role")}),
+        ("Files", {"fields": ("profile_photo", "id_document")}),
+        ("Metadata", {"fields": ("created_at", "updated_at"), "classes": ("collapse",)}),
+    )

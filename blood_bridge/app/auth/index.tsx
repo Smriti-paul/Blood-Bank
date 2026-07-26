@@ -16,6 +16,7 @@ import type { ComponentProps } from 'react';
 import { router, useLocalSearchParams } from 'expo-router';
 import {FontAwesome5} from "@expo/vector-icons";
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Location from 'expo-location';
 
 type Tab = 'login' | 'signup';
 type Role = 'Donor' | 'Receiver';
@@ -78,13 +79,72 @@ export default function AuthScreen() {
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
 
+    // Donor location fields
+    const [latitude, setLatitude] = useState<number | null>(null);
+    const [longitude, setLongitude] = useState<number | null>(null);
+    const [address, setAddress] = useState('');
+    const [city, setCity] = useState('');
+    const [isLocating, setIsLocating] = useState(false);
+    const [locationError, setLocationError] = useState('');
+
     // Login fields
     const [loginEmail, setLoginEmail] = useState('');
     const [loginPassword, setLoginPassword] = useState('');
 
+    const handleUseLocation = async () => {
+        try {
+            setIsLocating(true);
+            setLocationError('');
+
+            const { status } = await Location.requestForegroundPermissionsAsync();
+            if (status !== 'granted') {
+                setLocationError('Location permission is required to share your area with recipients.');
+                return;
+            }
+
+            const position = await Location.getCurrentPositionAsync({
+                accuracy: Location.Accuracy.Balanced,
+            });
+            setLatitude(position.coords.latitude);
+            setLongitude(position.coords.longitude);
+
+            try {
+                const [place] = await Location.reverseGeocodeAsync({
+                    latitude: position.coords.latitude,
+                    longitude: position.coords.longitude,
+                });
+                if (place) {
+                    const line = [place.name, place.street].filter(Boolean).join(', ');
+                    if (line && !address.trim()) {
+                        setAddress(line);
+                    }
+                    if (place.city && !city.trim()) {
+                        setCity(place.city);
+                    }
+                }
+            } catch (geocodeError) {
+                console.warn('Reverse geocode failed', geocodeError);
+            }
+        } catch (error) {
+            console.warn('Failed to get location', error);
+            setLocationError('Could not get your location. Please try again.');
+        } finally {
+            setIsLocating(false);
+        }
+    };
+
     const handleAuth = async () => {
         try {
             const isSignup = activeTab === 'signup';
+            const isDonorSignup = isSignup && selectedRole === 'Donor';
+
+            if (isDonorSignup && (latitude === null || longitude === null)) {
+                const message = 'Please share your location so nearby requesters can find you.';
+                setLocationError(message);
+                Alert.alert('Location required', message);
+                return;
+            }
+
             const endpoint = isSignup ? 'auth/register/' : 'auth/login/';
             const trimmedLogin = loginEmail.trim();
             const isEmailLogin = trimmedLogin.includes('@');
@@ -96,6 +156,14 @@ export default function AuthScreen() {
                       email: email.trim(),
                       password,
                       role: selectedRole.toLowerCase(),
+                      ...(isDonorSignup
+                          ? {
+                                latitude,
+                                longitude,
+                                address: address.trim(),
+                                city: city.trim(),
+                            }
+                          : {}),
                   }
                 : isEmailLogin
                   ? {
@@ -208,7 +276,10 @@ export default function AuthScreen() {
                                     {ROLES.map((role) => (
                                         <TouchableOpacity
                                             key={role.label}
-                                            onPress={() => setSelectedRole(role.label)}
+                                            onPress={() => {
+                                                setSelectedRole(role.label);
+                                                setLocationError('');
+                                            }}
                                             className={`flex-1 items-center py-4 rounded-2xl border-2 ${
                                                 selectedRole === role.label
                                                     ? 'border-red-500 bg-red-50'
@@ -278,6 +349,64 @@ export default function AuthScreen() {
                                     className="bg-white border-2 border-gray-200 rounded-2xl px-4 py-3.5 text-sm text-gray-900 font-medium"
                                 />
                             </View>
+
+                            {/* Donor location */}
+                            {selectedRole === 'Donor' && (
+                                <View className="gap-2">
+                                    <Text className="text-xs font-semibold text-gray-700 ml-1">
+                                        Your location
+                                    </Text>
+                                    <TouchableOpacity
+                                        onPress={handleUseLocation}
+                                        disabled={isLocating}
+                                        className={`flex-row items-center justify-center gap-2 rounded-2xl py-3.5 border-2 ${
+                                            latitude !== null && longitude !== null
+                                                ? 'border-emerald-500 bg-emerald-50'
+                                                : 'border-gray-200 bg-white'
+                                        }`}
+                                    >
+                                        <FontAwesome5
+                                            name={latitude !== null && longitude !== null ? 'check-circle' : 'location-arrow'}
+                                            size={14}
+                                            color={latitude !== null && longitude !== null ? '#059669' : '#dc2626'}
+                                            solid
+                                        />
+                                        <Text
+                                            className={`text-sm font-semibold ${
+                                                latitude !== null && longitude !== null ? 'text-emerald-700' : 'text-gray-700'
+                                            }`}
+                                            numberOfLines={1}
+                                        >
+                                            {isLocating
+                                                ? 'Getting your location...'
+                                                : latitude !== null && longitude !== null
+                                                  ? 'Location captured'
+                                                  : 'Use my location'}
+                                        </Text>
+                                    </TouchableOpacity>
+                                    {locationError ? (
+                                        <Text className="text-xs text-red-600 ml-1">{locationError}</Text>
+                                    ) : (
+                                        <Text className="text-xs text-gray-500 ml-1">
+                                            Required for donors so requesters nearby can find you.
+                                        </Text>
+                                    )}
+                                    <TextInput
+                                        value={address}
+                                        onChangeText={setAddress}
+                                        placeholder="Address (optional)"
+                                        placeholderTextColor="#d1d5db"
+                                        className="bg-white border-2 border-gray-200 rounded-2xl px-4 py-3.5 text-sm text-gray-900 font-medium mt-1"
+                                    />
+                                    <TextInput
+                                        value={city}
+                                        onChangeText={setCity}
+                                        placeholder="City (optional)"
+                                        placeholderTextColor="#d1d5db"
+                                        className="bg-white border-2 border-gray-200 rounded-2xl px-4 py-3.5 text-sm text-gray-900 font-medium"
+                                    />
+                                </View>
+                            )}
 
                             {/* Email */}
                             <View className="gap-2">

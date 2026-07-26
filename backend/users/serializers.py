@@ -3,7 +3,10 @@ from django.db import transaction
 from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
+from bb_requests.models import BloodInventory
+
 from .models import User, UserProfile
+from donors.models import DonorProfile
 
 
 def normalize_phone(value: str) -> str:
@@ -17,6 +20,16 @@ class RegisterSerializer(serializers.Serializer):
     last_name = serializers.CharField(max_length=150)
     phone_number = serializers.CharField(max_length=20)
     role = serializers.ChoiceField(choices=UserProfile.Role.choices)
+    latitude = serializers.FloatField(required=False, allow_null=True)
+    longitude = serializers.FloatField(required=False, allow_null=True)
+    address = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
+    city = serializers.CharField(max_length=100, required=False, allow_blank=True, default="")
+    blood_group = serializers.ChoiceField(
+        choices=BloodInventory.BloodGroup.choices,
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+    )
 
     def validate_email(self, value: str) -> str:
         if User.objects.filter(email__iexact=value).exists():
@@ -37,14 +50,53 @@ class RegisterSerializer(serializers.Serializer):
             if normalized == label.lower():
                 return key
         raise serializers.ValidationError("Invalid role")
+    
+    def validate(self, attrs):
+        role = attrs.get("role")
+        latitude = attrs.get("latitude")
+        longitude = attrs.get("longitude")
+
+        if role == UserProfile.Role.DONOR:
+            if latitude is None or longitude is None:
+                raise serializers.ValidationError(
+                    {"location": "Latitude and longitude are required for donors."}
+                )
+            if not (-90 <= latitude <= 90):
+                raise serializers.ValidationError({"latitude": "Invalid latitude."})
+            if not (-180 <= longitude <= 180):
+                raise serializers.ValidationError({"longitude": "Invalid longitude."})
+
+        return attrs
 
     @transaction.atomic
     def create(self, validated_data):
         role = validated_data.pop("role")
         phone_number = validated_data.pop("phone_number")
+        blood_group = validated_data.pop("blood_group", None) or None
+        latitude = validated_data.pop("latitude", None)
+        longitude = validated_data.pop("longitude", None)
+        address = validated_data.pop("address", "") or ""
+        city = validated_data.pop("city", "") or ""
         password = validated_data.pop("password")
+
         user = User.objects.create_user(password=password, **validated_data)
-        UserProfile.objects.create(user=user, phone_number=phone_number, role=role)
+        UserProfile.objects.create(
+            user=user,
+            phone_number=phone_number,
+            role=role,
+            blood_group=blood_group,
+        )
+
+        if role == UserProfile.Role.DONOR:
+            DonorProfile.objects.create(
+                user=user,
+                latitude=latitude,
+                longitude=longitude,
+                address=address,
+                city=city,
+                is_available=True,
+            )
+
         return user
 
 
@@ -131,12 +183,17 @@ class UserProfileSerializer(serializers.ModelSerializer):
     email = serializers.EmailField(source="user.email")
     first_name = serializers.CharField(source="user.first_name", read_only=True)
     last_name = serializers.CharField(source="user.last_name", read_only=True)
+    blood_group = serializers.ChoiceField(choices=BloodInventory.BloodGroup.choices, required=False, allow_blank=True, allow_null=True)
     profile_photo = serializers.FileField(write_only=True, required=False, allow_null=True)
     profile_photo_name = serializers.SerializerMethodField()
     profile_photo_url = serializers.SerializerMethodField()
     id_document = serializers.FileField(write_only=True, required=False, allow_null=True)
     id_document_name = serializers.SerializerMethodField()
     id_document_url = serializers.SerializerMethodField()
+    latitude = serializers.SerializerMethodField()
+    longitude = serializers.SerializerMethodField()
+    address = serializers.SerializerMethodField()
+    city = serializers.SerializerMethodField()
 
     class Meta:
         model = UserProfile
@@ -145,6 +202,7 @@ class UserProfileSerializer(serializers.ModelSerializer):
             "first_name",
             "last_name",
             "phone_number",
+            "blood_group",
             "role",
             "profile_photo",
             "profile_photo_name",
@@ -152,6 +210,10 @@ class UserProfileSerializer(serializers.ModelSerializer):
             "id_document",
             "id_document_name",
             "id_document_url",
+            "latitude",
+            "longitude",
+            "address",
+            "city",
         ]
         read_only_fields = [
             "first_name",
@@ -161,6 +223,10 @@ class UserProfileSerializer(serializers.ModelSerializer):
             "profile_photo_url",
             "id_document_name",
             "id_document_url",
+            "latitude",
+            "longitude",
+            "address",
+            "city",
         ]
 
     def get_profile_photo_name(self, obj):
@@ -189,11 +255,35 @@ class UserProfileSerializer(serializers.ModelSerializer):
             return obj.id_document.url
         return request.build_absolute_uri(obj.id_document.url)
 
+    def _get_donor_profile(self, obj):
+        return getattr(obj.user, "donor_profile", None)
+
+    def get_latitude(self, obj):
+        donor = self._get_donor_profile(obj)
+        return donor.latitude if donor else None
+
+    def get_longitude(self, obj):
+        donor = self._get_donor_profile(obj)
+        return donor.longitude if donor else None
+
+    def get_address(self, obj):
+        donor = self._get_donor_profile(obj)
+        return donor.address if donor else None
+
+    def get_city(self, obj):
+        donor = self._get_donor_profile(obj)
+        return donor.city if donor else None
+
     def validate_phone_number(self, value: str) -> str:
         normalized = normalize_phone(value)
         if UserProfile.objects.filter(phone_number=normalized).exclude(pk=self.instance.pk).exists():
             raise serializers.ValidationError("Phone number already exists")
         return normalized
+
+    def validate_blood_group(self, value):
+        if value in (None, ""):
+            return None
+        return value
 
     def validate_email(self, value: str) -> str:
         normalized = value.strip().lower()
@@ -225,6 +315,9 @@ class UserProfileSerializer(serializers.ModelSerializer):
         phone_number = validated_data.get("phone_number")
         if phone_number is not None:
             instance.phone_number = phone_number
+
+        if "blood_group" in validated_data:
+            instance.blood_group = validated_data["blood_group"] or None
 
         if "id_document" in validated_data and not instance.id_document:
             instance.id_document = validated_data["id_document"]

@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { View, Text, ActivityIndicator, TouchableOpacity, Alert, TextInput, Image, ScrollView, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { router } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
+import * as Location from 'expo-location';
+import { FontAwesome5 } from '@expo/vector-icons';
 
 const USER_STORAGE_KEY = 'auth_user';
 const ACCESS_TOKEN_KEY = 'auth_access_token';
@@ -47,6 +49,10 @@ type StoredUser = {
     role: string | null;
     profile_photo_url?: string | null;
     id_document?: string | null;
+    latitude?: number | null;
+    longitude?: number | null;
+    address?: string | null;
+    city?: string | null;
 };
 
 export default function ProfileScreen() {
@@ -59,6 +65,14 @@ export default function ProfileScreen() {
     const [draftPhotoUrl, setDraftPhotoUrl] = useState('');
     const [draftIdDocument, setDraftIdDocument] = useState('');
     const [draftIdDocumentName, setDraftIdDocumentName] = useState('');
+    const [draftLatitude, setDraftLatitude] = useState<number | null>(null);
+    const [draftLongitude, setDraftLongitude] = useState<number | null>(null);
+    const [draftAddress, setDraftAddress] = useState('');
+    const [draftCity, setDraftCity] = useState('');
+    const [isLocating, setIsLocating] = useState(false);
+    const [locationError, setLocationError] = useState('');
+
+    const isDonor = user?.role === 'donor';
 
     const hydrateDrafts = (currentUser: StoredUser | null) => {
         setDraftEmail(currentUser?.email ?? '');
@@ -66,6 +80,11 @@ export default function ProfileScreen() {
         setDraftPhotoUrl(currentUser?.profile_photo_url ?? '');
         setDraftIdDocument(currentUser?.id_document ?? '');
         setDraftIdDocumentName(currentUser?.id_document ?? '');
+        setDraftLatitude(typeof currentUser?.latitude === 'number' ? currentUser.latitude : null);
+        setDraftLongitude(typeof currentUser?.longitude === 'number' ? currentUser.longitude : null);
+        setDraftAddress(currentUser?.address ?? '');
+        setDraftCity(currentUser?.city ?? '');
+        setLocationError('');
     };
 
     useEffect(() => {
@@ -159,7 +178,7 @@ export default function ProfileScreen() {
         }
     };
 
-    const refreshAccessToken = async () => {
+    const refreshAccessToken = useCallback(async () => {
         const refreshToken = await AsyncStorage.getItem(REFRESH_TOKEN_KEY);
         if (!refreshToken) {
             return null;
@@ -183,9 +202,9 @@ export default function ProfileScreen() {
 
         await AsyncStorage.setItem(ACCESS_TOKEN_KEY, data.access);
         return data.access;
-    };
+    }, []);
 
-    const buildAuthHeaders = (token: string | null, headersInit?: HeadersInit, isJson = false) => {
+    const buildAuthHeaders = useCallback((token: string | null, headersInit?: HeadersInit, isJson = false) => {
         const headers = new Headers(headersInit);
         if (isJson) {
             headers.set('Content-Type', 'application/json');
@@ -198,9 +217,9 @@ export default function ProfileScreen() {
             headers.delete('Authorization');
         }
         return headers;
-    };
+    }, []);
 
-    const fetchWithAuth = async (endpoint: string, options: RequestInit = {}, isJson = false) => {
+    const fetchWithAuth = useCallback(async (endpoint: string, options: RequestInit = {}, isJson = false) => {
         const token = await AsyncStorage.getItem(ACCESS_TOKEN_KEY);
         const firstResponse = await fetch(`${API_BASE_URL}${endpoint}`, {
             ...options,
@@ -220,6 +239,123 @@ export default function ProfileScreen() {
             ...options,
             headers: buildAuthHeaders(nextToken, options.headers, isJson),
         });
+    }, [buildAuthHeaders, refreshAccessToken]);
+
+    useEffect(() => {
+        if (!isDonor) {
+            return;
+        }
+
+        const loadDonorLocation = async () => {
+            try {
+                const response = await fetchWithAuth('/donors/profiles/my_profile/');
+                if (!response.ok) {
+                    return;
+                }
+                const data = await response.json();
+                setDraftLatitude(typeof data?.latitude === 'number' ? data.latitude : null);
+                setDraftLongitude(typeof data?.longitude === 'number' ? data.longitude : null);
+                setDraftAddress(data?.address ?? '');
+                setDraftCity(data?.city ?? '');
+                setUser((prev) =>
+                    prev
+                        ? {
+                              ...prev,
+                              latitude: typeof data?.latitude === 'number' ? data.latitude : prev.latitude,
+                              longitude: typeof data?.longitude === 'number' ? data.longitude : prev.longitude,
+                              address: data?.address ?? prev.address,
+                              city: data?.city ?? prev.city,
+                          }
+                        : prev
+                );
+            } catch (error) {
+                console.warn('Failed to load donor location', error);
+            }
+        };
+
+        loadDonorLocation();
+    }, [isDonor, fetchWithAuth]);
+
+    const handleUseLocation = async () => {
+        try {
+            setIsLocating(true);
+            setLocationError('');
+
+            const { status } = await Location.requestForegroundPermissionsAsync();
+            if (status !== 'granted') {
+                setLocationError('Location permission is required to update your area.');
+                return;
+            }
+
+            const position = await Location.getCurrentPositionAsync({
+                accuracy: Location.Accuracy.Balanced,
+            });
+            setDraftLatitude(position.coords.latitude);
+            setDraftLongitude(position.coords.longitude);
+
+            try {
+                const [place] = await Location.reverseGeocodeAsync({
+                    latitude: position.coords.latitude,
+                    longitude: position.coords.longitude,
+                });
+                if (place) {
+                    const line = [place.name, place.street].filter(Boolean).join(', ');
+                    if (line && !draftAddress.trim()) {
+                        setDraftAddress(line);
+                    }
+                    if (place.city && !draftCity.trim()) {
+                        setDraftCity(place.city);
+                    }
+                }
+            } catch (geocodeError) {
+                console.warn('Reverse geocode failed', geocodeError);
+            }
+        } catch (error) {
+            console.warn('Failed to get location', error);
+            setLocationError('Could not get your location. Please try again.');
+        } finally {
+            setIsLocating(false);
+        }
+    };
+
+    const handleSaveLocation = async () => {
+        if (draftLatitude === null || draftLongitude === null) {
+            setLocationError('Please share your location so recipients can find you nearby.');
+            Alert.alert('Location required', 'Please share your location so recipients can find you nearby.');
+            return false;
+        }
+
+        try {
+            const response = await fetchWithAuth(
+                '/donors/profiles/update_location/',
+                {
+                    method: 'PATCH',
+                    body: JSON.stringify({
+                        latitude: draftLatitude,
+                        longitude: draftLongitude,
+                        address: draftAddress.trim(),
+                        city: draftCity.trim(),
+                    }),
+                },
+                true
+            );
+
+            const data = await response.json();
+            if (!response.ok) {
+                Alert.alert('Location update failed', buildErrorMessage(data));
+                return false;
+            }
+
+            setDraftLatitude(typeof data?.latitude === 'number' ? data.latitude : draftLatitude);
+            setDraftLongitude(typeof data?.longitude === 'number' ? data.longitude : draftLongitude);
+            setDraftAddress(data?.address ?? draftAddress.trim());
+            setDraftCity(data?.city ?? draftCity.trim());
+            return true;
+        } catch (error) {
+            console.warn('Failed to update donor location', error);
+            Alert.alert('Location update failed', 'Please try again.');
+            return false;
+        }
     };
 
     const handleSaveProfile = async () => {
@@ -290,7 +426,7 @@ export default function ProfileScreen() {
                 return;
             }
 
-            const updatedUser: StoredUser = {
+            let updatedUser: StoredUser = {
                 ...user,
                 email: data?.email ?? user.email,
                 phone_number: data?.phone_number ?? user.phone_number,
@@ -300,6 +436,21 @@ export default function ProfileScreen() {
                 first_name: data?.first_name ?? user.first_name,
                 last_name: data?.last_name ?? user.last_name,
             };
+
+            if (isDonor) {
+                const locationSaved = await handleSaveLocation();
+                if (!locationSaved) {
+                    setIsSaving(false);
+                    return;
+                }
+                updatedUser = {
+                    ...updatedUser,
+                    latitude: draftLatitude,
+                    longitude: draftLongitude,
+                    address: draftAddress.trim(),
+                    city: draftCity.trim(),
+                };
+            }
 
             await AsyncStorage.setItem(USER_STORAGE_KEY, JSON.stringify(updatedUser));
             setUser(updatedUser);
@@ -389,6 +540,14 @@ export default function ProfileScreen() {
                             {displayIdDocument}
                         </Text>
                     </View>
+                    {isDonor && (
+                        <View className="flex-row justify-between">
+                            <Text className="text-sm text-gray-500">Location</Text>
+                            <Text className="text-sm font-semibold text-gray-900" numberOfLines={1}>
+                                {user?.city || user?.address || 'Not shared'}
+                            </Text>
+                        </View>
+                    )}
                 </View>
 
                 {isEditing ? (
@@ -477,6 +636,60 @@ export default function ProfileScreen() {
                                     : 'Attach a PDF file only. Other formats are not allowed.'}
                             </Text>
                         </View>
+                        {isDonor && (
+                            <View className="gap-2">
+                                <Text className="text-xs font-semibold text-gray-700 ml-1">Location</Text>
+                                <TouchableOpacity
+                                    onPress={handleUseLocation}
+                                    disabled={isLocating}
+                                    className={`flex-row items-center justify-center gap-2 rounded-2xl py-3 border-2 ${
+                                        draftLatitude !== null && draftLongitude !== null
+                                            ? 'border-emerald-500 bg-emerald-50'
+                                            : 'border-gray-200 bg-white'
+                                    }`}
+                                >
+                                    <FontAwesome5
+                                        name={draftLatitude !== null && draftLongitude !== null ? 'check-circle' : 'location-arrow'}
+                                        size={14}
+                                        color={draftLatitude !== null && draftLongitude !== null ? '#059669' : '#dc2626'}
+                                        solid
+                                    />
+                                    <Text
+                                        className={`text-sm font-semibold ${
+                                            draftLatitude !== null && draftLongitude !== null ? 'text-emerald-700' : 'text-gray-700'
+                                        }`}
+                                        numberOfLines={1}
+                                    >
+                                        {isLocating
+                                            ? 'Getting your location...'
+                                            : draftLatitude !== null && draftLongitude !== null
+                                              ? 'Location captured'
+                                              : 'Use my location'}
+                                    </Text>
+                                </TouchableOpacity>
+                                {locationError ? (
+                                    <Text className="text-xs text-red-600 ml-1">{locationError}</Text>
+                                ) : (
+                                    <Text className="text-xs text-gray-500 ml-1">
+                                        Required for donors so recipients nearby can find you.
+                                    </Text>
+                                )}
+                                <TextInput
+                                    value={draftAddress}
+                                    onChangeText={setDraftAddress}
+                                    placeholder="Address (optional)"
+                                    placeholderTextColor="#d1d5db"
+                                    className="bg-white border-2 border-gray-200 rounded-2xl px-4 py-3 text-sm text-gray-900 font-medium"
+                                />
+                                <TextInput
+                                    value={draftCity}
+                                    onChangeText={setDraftCity}
+                                    placeholder="City (optional)"
+                                    placeholderTextColor="#d1d5db"
+                                    className="bg-white border-2 border-gray-200 rounded-2xl px-4 py-3 text-sm text-gray-900 font-medium"
+                                />
+                            </View>
+                        )}
                         <View className="gap-2">
                             <Text className="text-xs font-semibold text-gray-700 ml-1">Full name</Text>
                             <TextInput

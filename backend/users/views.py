@@ -7,6 +7,7 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenObtainPairView
 
+from .models import UserProfile
 from .serializers import CustomTokenObtainPairSerializer, RegisterSerializer, UserProfileSerializer
 
 
@@ -33,6 +34,7 @@ class RegisterView(APIView):
                     "first_name": user.first_name,
                     "last_name": user.last_name,
                     "phone_number": profile.phone_number,
+                    "blood_group": profile.blood_group,
                     "role": profile.role,
                     "profile_photo_url": profile_photo_url,
                     "id_document": profile.id_document.name.split("/")[-1] if profile.id_document else None,
@@ -52,7 +54,11 @@ class ProfileView(APIView):
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
     def get(self, request, *args, **kwargs):
-        profile = request.user.profile
+        profile = (
+            UserProfile.objects
+            .select_related("user", "user__donor_profile")
+            .get(user=request.user)
+        )
         serializer = UserProfileSerializer(profile, context={"request": request})
         return Response(serializer.data)
 

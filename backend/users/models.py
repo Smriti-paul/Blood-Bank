@@ -5,6 +5,8 @@ from django.core.validators import FileExtensionValidator
 from django.db import models
 from django.utils import timezone
 
+from bb_requests.models import BloodInventory
+
 
 class UserManager(BaseUserManager):
     def create_user(self, email: str, password: str | None = None, **extra_fields):
@@ -57,6 +59,13 @@ class UserProfile(models.Model):
         related_name="profile",
     )
     phone_number = models.CharField(max_length=20, unique=True)
+    blood_group = models.CharField(
+        max_length=3,
+        choices=BloodInventory.BloodGroup.choices,
+        blank=True,
+        null=True,
+        help_text="Optional blood group for donor matching",
+    )
     profile_photo = models.FileField(
         upload_to="profile_photos/",
         blank=True,

@@ -1,12 +1,10 @@
-from django.db.models import F, FloatField, Q
-from django.db.models.functions import ACos, Cos, Radians, Sin
 from rest_framework import viewsets, status
-from rest_framework.decorators import action, api_view, permission_classes
+from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from users.models import UserProfile
+from bb_requests.models import BloodInventory
 from .models import DonorProfile
 from .serializers import DonorProfileSerializer, calculate_distance
 
@@ -28,23 +26,41 @@ class NearbyDonorsView(APIView):
         try:
             latitude = float(request.query_params.get('latitude'))
             longitude = float(request.query_params.get('longitude'))
-            radius = float(request.query_params.get('radius', 10))  # Default 10km
+            radius = float(request.query_params.get('radius', 10))
             blood_type = request.query_params.get('blood_type')
+
+            valid_groups = {choice for choice, _ in BloodInventory.BloodGroup.choices}
+            normalized_blood_type = blood_type.strip().upper() if blood_type else None
+            if normalized_blood_type and normalized_blood_type not in valid_groups:
+                return Response(
+                    {
+                        'error': 'Invalid blood type.',
+                        'allowed_values': sorted(valid_groups),
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if radius <= 0:
+                return Response(
+                    {'error': 'Radius must be greater than 0.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             
-            # Get all donors with valid locations
             donors = DonorProfile.objects.filter(
                 latitude__isnull=False,
                 longitude__isnull=False,
+                user__profile__role='donor',
                 is_available=True,
             ).select_related('user', 'user__profile')
-            
-            # Filter by blood type if specified
-            if blood_type:
-                donors = donors.filter(user__profile__blood_type=blood_type)
-            
-            # Calculate distances and filter by radius
+
+            if normalized_blood_type:
+                donors = donors.filter(user__profile__blood_group=normalized_blood_type)
+
             nearby_donors = []
             for donor in donors:
+                if donor.latitude is None or donor.longitude is None:
+                    continue
+
                 distance = calculate_distance(
                     latitude,
                     longitude,
@@ -53,18 +69,13 @@ class NearbyDonorsView(APIView):
                 )
                 
                 if distance <= radius:
-                    # Add distance to serializer context
-                    serializer_context = {'request': request}
-                    serializer_context['distance'] = distance
-                    
                     donor_data = DonorProfileSerializer(
                         donor,
-                        context=serializer_context
+                        context={'request': request}
                     ).data
                     donor_data['distance_km'] = round(distance, 2)
                     nearby_donors.append(donor_data)
-            
-            # Sort by distance
+
             nearby_donors.sort(key=lambda x: x['distance_km'])
             
             return Response({
@@ -73,7 +84,7 @@ class NearbyDonorsView(APIView):
                     'latitude': latitude,
                     'longitude': longitude,
                     'radius_km': radius,
-                    'blood_type': blood_type,
+                    'blood_type': normalized_blood_type,
                 },
                 'donors': nearby_donors,
             })
@@ -117,31 +128,45 @@ class DonorProfileViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['patch'])
     def update_location(self, request):
         """Update donor's current location"""
+        from users.models import UserProfile
+
         try:
-            donor_profile = DonorProfile.objects.get(user=request.user)
-            latitude = request.data.get('latitude')
-            longitude = request.data.get('longitude')
-            address = request.data.get('address')
-            city = request.data.get('city')
-            
-            if latitude is not None:
-                donor_profile.latitude = float(latitude)
-            if longitude is not None:
-                donor_profile.longitude = float(longitude)
-            if address:
-                donor_profile.address = address
-            if city:
-                donor_profile.city = city
-            
-            donor_profile.save()
-            
-            serializer = self.get_serializer(donor_profile)
-            return Response(serializer.data)
-        except DonorProfile.DoesNotExist:
+            profile = request.user.profile
+        except UserProfile.DoesNotExist:
             return Response(
-                {'error': 'Donor profile not found'},
-                status=status.HTTP_404_NOT_FOUND
+                {'error': 'User profile not found'},
+                status=status.HTTP_404_NOT_FOUND,
             )
+
+        if profile.role != UserProfile.Role.DONOR:
+            return Response(
+                {'error': 'Only donors can update location'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        donor_profile, _created = DonorProfile.objects.get_or_create(
+            user=request.user,
+            defaults={'is_available': True},
+        )
+
+        latitude = request.data.get('latitude')
+        longitude = request.data.get('longitude')
+        address = request.data.get('address')
+        city = request.data.get('city')
+
+        if latitude is not None:
+            donor_profile.latitude = float(latitude)
+        if longitude is not None:
+            donor_profile.longitude = float(longitude)
+        if address is not None:
+            donor_profile.address = address
+        if city is not None:
+            donor_profile.city = city
+
+        donor_profile.save()
+
+        serializer = self.get_serializer(donor_profile)
+        return Response(serializer.data)
     
     @action(detail=False, methods=['patch'])
     def update_availability(self, request):

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import {
     View,
     Text,
@@ -32,23 +32,7 @@ export default function RequestDonorScreen() {
     const [submitError, setSubmitError] = useState('');
     const [openRequests, setOpenRequests] = useState<BloodRequest[]>([]);
 
-    useEffect(() => {
-        const loadRequests = async () => {
-            try {
-                const response = await fetchWithAuth('/requests/open-requests/');
-                const data = await response.json();
-                setOpenRequests(Array.isArray(data) ? data : []);
-            } catch (error) {
-                console.warn('Failed to load requests', error);
-            } finally {
-                setIsLoading(false);
-            }
-        };
-
-        loadRequests();
-    }, []);
-
-    const refreshAccessToken = async () => {
+    const refreshAccessToken = useCallback(async () => {
         const refreshToken = await AsyncStorage.getItem('auth_refresh_token');
         if (!refreshToken) {
             return null;
@@ -72,9 +56,9 @@ export default function RequestDonorScreen() {
 
         await AsyncStorage.setItem('auth_access_token', data.access);
         return data.access;
-    };
+    }, []);
 
-    const buildAuthHeaders = (token: string | null, headersInit?: HeadersInit) => {
+    const buildAuthHeaders = useCallback((token: string | null, headersInit?: HeadersInit) => {
         const headers = new Headers(headersInit);
         headers.set('Content-Type', 'application/json');
         if (token) {
@@ -83,9 +67,9 @@ export default function RequestDonorScreen() {
             headers.delete('Authorization');
         }
         return headers;
-    };
+    }, []);
 
-    const fetchWithAuth = async (endpoint: string, options: RequestInit = {}) => {
+    const fetchWithAuth = useCallback(async (endpoint: string, options: RequestInit = {}) => {
         const token = await AsyncStorage.getItem('auth_access_token');
         const firstResponse = await fetch(`${API_BASE_URL}${endpoint}`, {
             ...options,
@@ -105,7 +89,23 @@ export default function RequestDonorScreen() {
             ...options,
             headers: buildAuthHeaders(nextToken, options.headers),
         });
-    };
+    }, [buildAuthHeaders, refreshAccessToken]);
+
+    useEffect(() => {
+        const loadRequests = async () => {
+            try {
+                const response = await fetchWithAuth('/requests/open-requests/');
+                const data = await response.json();
+                setOpenRequests(Array.isArray(data) ? data : []);
+            } catch (error) {
+                console.warn('Failed to load requests', error);
+            } finally {
+                setIsLoading(false);
+            }
+        };
+
+        loadRequests();
+    }, [fetchWithAuth]);
 
     const handleFulfill = async (requestId: number) => {
         try {

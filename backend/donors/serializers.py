@@ -1,6 +1,5 @@
 from rest_framework import serializers
 from .models import DonorProfile
-from users.serializers import UserProfileSerializer
 
 
 class DonorProfileSerializer(serializers.ModelSerializer):
@@ -43,7 +42,7 @@ class DonorProfileSerializer(serializers.ModelSerializer):
         return obj.user.profile.phone_number if hasattr(obj.user, 'profile') else None
     
     def get_blood_group(self, obj):
-        return obj.user.profile.role if hasattr(obj.user, 'profile') else None
+        return obj.user.profile.blood_group if hasattr(obj.user, 'profile') else None
     
     def get_distance_km(self, obj):
         """Calculate distance if user location is provided in context"""
